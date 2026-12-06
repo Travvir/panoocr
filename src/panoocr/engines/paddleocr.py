@@ -227,8 +227,42 @@ class PaddleOCREngine:
         # Suppress connectivity check if env var is not set
         if "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK" not in os.environ:
             os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
+        warnings.filterwarnings(
+            "ignore",
+            message="No ccache found.*",
+            category=UserWarning,
+        )
+
+        # PaddlePaddle 3.3.x + PaddleX defaults CPU run_mode to mkldnn/oneDNN,
+        # which crashes with ConvertPirAttribute2RuntimeAttribute on ArrayAttribute.
+        # FLAGS_use_mkldnn is ignored by PaddleX; disable via ctor + env default.
+        os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
+        if "enable_mkldnn" not in config and "enable_mkldnn" not in ocr_kwargs:
+            ocr_kwargs["enable_mkldnn"] = False
+        elif "enable_mkldnn" in config:
+            ocr_kwargs["enable_mkldnn"] = bool(config["enable_mkldnn"])
+
+        self.device = self._resolve_device(config.get("device"))
+        ocr_kwargs["device"] = self.device
 
         self.ocr = PaddleOCR(**ocr_kwargs)
+
+    @staticmethod
+    def _resolve_device(configured: Any) -> str:
+        """Pick PaddleX device: config > PANOCR_PADDLE_DEVICE > gpu:0 if CUDA build."""
+        if configured:
+            return str(configured)
+        env_device = os.getenv("PANOCR_PADDLE_DEVICE")
+        if env_device:
+            return env_device
+        try:
+            import paddle
+
+            if paddle.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0:
+                return "gpu:0"
+        except Exception:
+            pass
+        return "cpu"
 
     def recognize(self, image: Image.Image) -> List[FlatOCRResult]:
         """Recognize text in an image.

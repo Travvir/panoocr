@@ -197,7 +197,7 @@ class SphereOCRResult:
 
     def to_dict(self) -> dict:
         """Convert to dictionary."""
-        return {
+        payload = {
             "text": self.text,
             "confidence": self.confidence,
             "yaw": self.yaw,
@@ -206,6 +206,18 @@ class SphereOCRResult:
             "height": self.height,
             "engine": self.engine,
         }
+        engines = getattr(self, "engines", None)
+        if engines:
+            payload["engines"] = list(engines)
+        band = getattr(self, "band", None)
+        if band is not None:
+            payload["band"] = band
+        scores = getattr(self, "source_engine_scores", None)
+        if scores:
+            payload["source_engine_scores"] = dict(scores)
+        # Fraction of the full equirectangular canvas (360° × 180°).
+        payload["area"] = round(abs(self.width) * abs(self.height) / (360.0 * 180.0), 6)
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict) -> "SphereOCRResult":

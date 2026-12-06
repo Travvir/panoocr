@@ -25,7 +25,7 @@ Install OCR engine dependencies:
     - Cross-platform local engines: pip install "panoocr[full]"
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 # Pipeline-first public API
 from .api import (
@@ -36,6 +36,8 @@ from .api import (
     PerspectivePreset,
     OCRResult,
 )
+
+from .pipeline import TieredRecognizer, BANDS, resolve_bands
 
 # Image module
 from .image.models import PanoramaImage, PerspectiveImage, PerspectiveMetadata
@@ -81,6 +83,10 @@ __all__ = [
     "DedupOptions",
     "PerspectivePreset",
     "OCRResult",
+    # Tiered multi-engine pipeline
+    "TieredRecognizer",
+    "BANDS",
+    "resolve_bands",
     # Image module
     "PanoramaImage",
     "PerspectiveImage",

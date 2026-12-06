@@ -8,7 +8,6 @@ Install with: pip install "panoocr[florence2]"
 
 from __future__ import annotations
 
-import gc
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
@@ -51,6 +50,45 @@ def _check_florence2_dependencies():
             "  pip install 'panoocr[florence2]'\n\n"
             "For GPU support, install PyTorch with CUDA."
         )
+
+
+def patch_transformers_for_florence2() -> None:
+    """Allow Florence-2 remote code to load without flash_attn (uses SDPA)."""
+    try:
+        import transformers.dynamic_module_utils as dynamic_module_utils
+
+        if hasattr(dynamic_module_utils, "get_imports"):
+            orig_get_imports = dynamic_module_utils.get_imports
+
+            def patched_get_imports(filename):
+                imports = orig_get_imports(filename)
+                return [imp for imp in imports if imp != "flash_attn"]
+
+            dynamic_module_utils.get_imports = patched_get_imports
+
+        if hasattr(dynamic_module_utils, "check_imports"):
+            orig_check_imports = dynamic_module_utils.check_imports
+
+            def patched_check_imports(filename):
+                try:
+                    return orig_check_imports(filename)
+                except ImportError as e:
+                    if "flash_attn" in str(e):
+                        return []
+                    raise
+
+            dynamic_module_utils.check_imports = patched_check_imports
+
+        try:
+            import transformers.utils.import_utils as import_utils
+
+            if hasattr(import_utils, "is_flash_attn_2_available"):
+                import_utils.is_flash_attn_2_available = lambda: False
+        except Exception:
+            pass
+    except Exception:
+        pass
+
 
 
 @dataclass
@@ -122,6 +160,7 @@ class Florence2OCREngine:
         """
         # Check dependencies first
         _check_florence2_dependencies()
+        patch_transformers_for_florence2()
 
         import torch
         from transformers import AutoProcessor, AutoModelForCausalLM
@@ -129,6 +168,10 @@ class Florence2OCREngine:
         config = config or {}
 
         model_id = config.get("model_id", "microsoft/Florence-2-large")
+        local_files_only = bool(config.get("local_files_only", False))
+        self.num_beams = int(config.get("num_beams", 3))
+        self.max_new_tokens = int(config.get("max_new_tokens", 1024))
+        self.clear_cuda_cache = bool(config.get("clear_cuda_cache", True))
 
         # Auto-detect device
         device = config.get("device")
@@ -148,11 +191,18 @@ class Florence2OCREngine:
         else:
             self.dtype = torch.float32
 
-        print(f"Loading Florence-2 model on {device}...")
+        print(f"Loading Florence-2 model on {device} from {model_id}...")
         self.model = AutoModelForCausalLM.from_pretrained(
-            model_id, torch_dtype=self.dtype, trust_remote_code=True
+            model_id,
+            torch_dtype=self.dtype,
+            trust_remote_code=True,
+            local_files_only=local_files_only,
         ).to(device)
-        self.processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
+        self.processor = AutoProcessor.from_pretrained(
+            model_id,
+            trust_remote_code=True,
+            local_files_only=local_files_only,
+        )
         print("Florence-2 model loaded successfully.")
 
         self.prompt = "<OCR_WITH_REGION>"
@@ -175,8 +225,10 @@ class Florence2OCREngine:
         generated_ids = self.model.generate(
             input_ids=inputs["input_ids"],
             pixel_values=inputs["pixel_values"],
-            max_new_tokens=1024,
-            num_beams=3,
+            max_new_tokens=self.max_new_tokens,
+            num_beams=self.num_beams,
+            # Model default early_stopping=True warns on every crop when beams=1.
+            early_stopping=False if self.num_beams <= 1 else True,
             do_sample=False,
         )
 
@@ -219,14 +271,12 @@ class Florence2OCREngine:
         except KeyError:
             print("Error parsing OCR results, returning empty list")
 
-        # Clean up to prevent memory leak
         del inputs
         del generated_ids
         del generated_text
         del parsed_answer
-        gc.collect()
 
-        if str(self.device).startswith("cuda"):
+        if self.clear_cuda_cache and str(self.device).startswith("cuda"):
             import torch
             torch.cuda.empty_cache()
 

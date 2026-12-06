@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import List, Optional, Sequence, Union
 
 from PIL import Image
-from tqdm import tqdm
+
+try:
+    from tqdm import tqdm
+except ImportError:  # pragma: no cover
+    def tqdm(iterable, **_kwargs):
+        return iterable
 
 from ..image.models import PanoramaImage, PerspectiveMetadata
 from ..image.perspectives import (

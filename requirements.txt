@@ -1,0 +1,19 @@
+torch
+torchvision
+transformers==4.41.2
+einops>=0.7.0
+timm>=0.9.0
+pillow>=10.0.0
+py360convert>=0.1.0
+geopandas>=0.14.0
+shapely>=2.0.0
+numpy>=1.24.0
+textdistance>=4.5.0
+tqdm>=4.60.0
+psutil
+requests
+paddleocr>=3.0.0
+# paddlepaddle is installed in Docker as paddlepaddle-gpu (cu129 / Blackwell).
+# For local CPU-only: pip install paddlepaddle
+rapidocr
+onnxruntime
