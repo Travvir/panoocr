@@ -686,6 +686,12 @@ def _run_task(task: Dict[str, Any]) -> bool:
     output_path = os.path.join(output_dir, "panoocr_results.json")
     save_t0 = time.perf_counter()
     result.save_json(output_path)
+    if pano_w and pano_h:
+        from panoocr.ocr.debug_mask import DEBUG_MASK_FILENAME, write_confidence_mask
+
+        debug_path = os.path.join(output_dir, DEBUG_MASK_FILENAME)
+        write_confidence_mask((pano_w, pano_h), result.results, debug_path)
+        logger.info(f"Wrote OCR debug mask: {debug_path}")
     _log_resources(
         "worker_task_done",
         task_id=task_id,
