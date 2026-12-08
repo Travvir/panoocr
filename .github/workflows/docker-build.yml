@@ -46,7 +46,7 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=raw,value=panoocr-worker
+            type=raw,value=panoocr-worker-test
 
       - name: Build and Push Docker Image
         uses: docker/build-push-action@v6
