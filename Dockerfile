@@ -31,19 +31,20 @@ ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.7;8.9;9.0;10.0;12.0+PTX" \
 
 WORKDIR /app
 
-# Install runtime deps then the local owned package (no PyPI panoocr)
-COPY pyproject.toml README.md ./
-COPY src ./src
+# Dependency install is keyed only on requirements.txt. Application source
+# is copied after this, so a one-line code change does not reinstall torch
+# or Paddle.
 COPY requirements.txt ./
 
 # Torch (cu128) + app deps, then Blackwell paddle-gpu (cu129).
 # paddlepaddle-gpu pins an older nvidia-nccl that breaks `import torch`
 # (undefined symbol: ncclDevCommCreate). Reinstall torch last so its NCCL wins;
 # single-GPU PaddleOCR still works with the newer NCCL.
+# requirements.txt already includes the florence2, paddleocr, and rapidocr
+# extra packages, so the local tree is not installed in this layer.
 RUN UV_CONCURRENT_DOWNLOADS=4 uv pip install --no-cache \
     --extra-index-url https://download.pytorch.org/whl/cu128 \
     -r requirements.txt \
- && uv pip install --no-cache -e ".[florence2,paddleocr,rapidocr]" \
  && uv pip uninstall -y paddlepaddle || true \
  && uv pip install --no-cache paddlepaddle-gpu==3.3.0 \
     -i https://www.paddlepaddle.org.cn/packages/stable/cu129/ \
@@ -51,12 +52,11 @@ RUN UV_CONCURRENT_DOWNLOADS=4 uv pip install --no-cache \
     --extra-index-url https://download.pytorch.org/whl/cu128 \
     torch torchvision
 
-COPY worker.py .
-COPY scripts ./scripts
-
 # Models are not copied into this image. The worker downloads them onto the
 # mounted /weights volume on first boot and reuses that directory after.
-ENV API_URL=http://localhost:5000 \
+# Import panoocr from the copied tree instead of reinstalling it.
+ENV PYTHONPATH=/app/src \
+    API_URL=http://localhost:5000 \
     TASK_BASE_DIR=/tasks \
     POLL_INTERVAL=2 \
     API_RETRY_INTERVAL=5 \
@@ -87,4 +87,10 @@ HEALTHCHECK --interval=60s --timeout=30s --start-period=60s --retries=3 \
     CMD nvidia-smi || exit 1
 
 RUN cp /opt/venv/bin/python /opt/venv/bin/panoocr
+
+# Least-changed files first, so a worker.py edit does not recopy src.
+COPY scripts ./scripts
+COPY src ./src
+COPY worker.py .
+
 CMD ["panoocr", "worker.py"]
