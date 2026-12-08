@@ -31,26 +31,23 @@ ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.7;8.9;9.0;10.0;12.0+PTX" \
 
 WORKDIR /app
 
-# Dependency install is keyed only on requirements.txt. Application source
-# is copied after this, so a one-line code change does not reinstall torch
-# or Paddle.
-COPY requirements.txt ./
+# Dependency install is keyed only on these manifests. Application source
+# is copied after this, so a one-line code change does not reinstall packages.
+COPY requirements.txt excludes.txt ./
 
-# Torch (cu128) + app deps, then Blackwell paddle-gpu (cu129).
-# paddlepaddle-gpu pins an older nvidia-nccl that breaks `import torch`
-# (undefined symbol: ncclDevCommCreate). Reinstall torch last so its NCCL wins;
-# single-GPU PaddleOCR still works with the newer NCCL.
-# requirements.txt already includes the florence2, paddleocr, and rapidocr
-# extra packages, so the local tree is not installed in this layer.
-RUN UV_CONCURRENT_DOWNLOADS=4 uv pip install --no-cache \
-    --extra-index-url https://download.pytorch.org/whl/cu128 \
-    -r requirements.txt \
- && uv pip uninstall -y paddlepaddle || true \
- && uv pip install --no-cache paddlepaddle-gpu==3.3.0 \
+# One environment for Florence, PaddleOCR, and RapidOCR.
+# paddlepaddle-gpu first. Torch is installed once at the end: paddle's
+# nvidia-nccl breaks torch if torch is installed earlier, and a later
+# force-reinstall would download torch a second time.
+# excludes.txt drops the CPU paddle wheel and the extra OpenCV wheels.
+RUN uv pip install --no-cache paddlepaddle-gpu==3.3.0 \
     -i https://www.paddlepaddle.org.cn/packages/stable/cu129/ \
- && UV_CONCURRENT_DOWNLOADS=4 uv pip install --no-cache --force-reinstall \
+ && UV_CONCURRENT_DOWNLOADS=4 uv pip install --no-cache \
+    --excludes excludes.txt \
+    -r requirements.txt \
+ && UV_CONCURRENT_DOWNLOADS=4 uv pip install --no-cache \
     --extra-index-url https://download.pytorch.org/whl/cu128 \
-    torch torchvision
+    torch torchvision timm
 
 # Models are not copied into this image. The worker downloads them onto the
 # mounted /weights volume on first boot and reuses that directory after.
