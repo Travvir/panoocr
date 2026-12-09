@@ -1,0 +1,6 @@
+# rapidocr depends on opencv-python-headless and paddlex on
+# opencv-contrib-python. Both provide cv2. Keep only contrib.
+opencv-python-headless
+opencv-python
+# The CPU paddle wheel installs the same `paddle` module as paddlepaddle-gpu.
+paddlepaddle

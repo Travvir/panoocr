@@ -1,11 +1,11 @@
 [project]
 name = "panoocr"
-version = "0.5.0"
-description = "PanoOCR is a Python library for performing Optical Character Recognition (OCR) on equirectangular panorama images with automatic perspective projection and deduplication."
+version = "0.6.0"
+description = "Owned Travvir PanoOCR: equirect OCR with GPU e2p, multi-engine FOV bands, and synthetic confidence stacking for Vessel."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
-    { name = "Yufeng Zhao", email = "yufeng-zhao@outlook.com" }
+    { name = "Travvir", email = "dev@travvir.com" }
 ]
 requires-python = ">=3.11"
 # Core dependencies - lightweight install for image processing utilities
@@ -43,9 +43,9 @@ easyocr = [
     "easyocr>=1.7.0",
 ]
 # PaddleOCR engine - install with: pip install "panoocr[paddleocr]"
+# Install paddlepaddle (CPU) or paddlepaddle-gpu (CUDA) separately; Docker uses GPU cu129.
 paddleocr = [
     "paddleocr>=3.0.0",
-    "paddlepaddle>=3.0.0",
 ]
 # Florence-2 OCR engine - install with: pip install "panoocr[florence2]"
 florence2 = [
@@ -96,9 +96,9 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/yz3440/panoocr"
-Repository = "https://github.com/yz3440/panoocr"
-Issues = "https://github.com/yz3440/panoocr/issues"
+Homepage = "https://github.com/Travvir/panoocr"
+Repository = "https://github.com/Travvir/panoocr"
+Issues = "https://github.com/Travvir/panoocr/issues"
 
 [build-system]
 requires = ["hatchling"]

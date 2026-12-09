@@ -11,6 +11,8 @@ Install with: pip install "panoocr[rapidocr]"
 
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -98,8 +100,29 @@ class RapidOCREngine:
         else:
             self._engine_tag = "RAPID_OCR_V4"
 
+        # Optional local ONNX files (offline /weights/panoocr/rapidocr).
+        model_dir = config.get("model_dir")
+        if model_dir and os.path.isdir(model_dir):
+            for name in os.listdir(model_dir):
+                if not name.endswith(".onnx"):
+                    continue
+                path = os.path.join(model_dir, name)
+                lower = name.lower()
+                if "det" in lower and "Det.model_path" not in params:
+                    params["Det.model_path"] = path
+                elif "cls" in lower and "Cls.model_path" not in params:
+                    params["Cls.model_path"] = path
+                elif "rec" in lower and "Rec.model_path" not in params:
+                    params["Rec.model_path"] = path
+
         self.ocr = RapidOCR(params=params if params else None)
         self.ocr_version = version_str
+        # RapidOCR resets its logger to INFO during init. Empty crops are normal.
+        rapid_log = logging.getLogger("RapidOCR")
+        rapid_log.setLevel(logging.ERROR)
+        for child in logging.Logger.manager.loggerDict.values():
+            if isinstance(child, logging.Logger) and child.name.startswith("RapidOCR"):
+                child.setLevel(logging.ERROR)
 
     def recognize(self, image: Image.Image) -> List[FlatOCRResult]:
         """Recognize text in an image.
