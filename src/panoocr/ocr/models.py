@@ -216,7 +216,9 @@ class SphereOCRResult:
         if scores:
             payload["source_engine_scores"] = dict(scores)
         # Fraction of the full equirectangular canvas (360° × 180°).
-        payload["area"] = round(abs(self.width) * abs(self.height) / (360.0 * 180.0), 6)
+        # The fraction is tiny, so it is always written in scientific notation.
+        area = abs(self.width) * abs(self.height) / (360.0 * 180.0)
+        payload["area"] = format(area, ".6e")
         return payload
 
     @classmethod

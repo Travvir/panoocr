@@ -67,30 +67,35 @@ def check_stacker() -> dict:
         from panoocr.confidence.stacker import ConfidenceStacker, passes_quality_gate
         from panoocr.ocr.models import SphereOCRResult
 
-        if passes_quality_gate("-"):
-            return _fail("stacker", "single punctuation should fail quality gate")
+        if passes_quality_gate("。"):
+            return _fail("stacker", "a single non-ASCII character should fail the quality gate")
+        if not passes_quality_gate("-"):
+            return _fail("stacker", "a single ASCII character should pass the quality gate")
         stacker = ConfidenceStacker()
         stacker.add(
             SphereOCRResult("SHOP", 1.0, 10.0, 0.0, 8.0, 3.0, engine="FLORENCE_2"),
             band="w",
-            florence_wide_seed=True,
         )
         stacker.add(
             SphereOCRResult("SHOP", 0.91, 10.2, 0.1, 7.5, 2.8, engine="PADDLE_OCR"),
             band="m",
         )
-        # Tiny Florence w junk
         stacker.add(
-            SphereOCRResult("٠١", 1.0, 1.0, 0.0, 0.4, 0.4, engine="FLORENCE_2"),
+            SphereOCRResult("٠١", 1.0, 40.0, 0.0, 0.4, 0.4, engine="FLORENCE_2"),
             band="w",
-            florence_wide_seed=True,
         )
-        if len(stacker) != 1:
-            return _fail("stacker", f"expected 1 kept detection, got {len(stacker)}")
-        conf = stacker.results()[0].confidence
-        if conf < 0.65:
-            return _fail("stacker", f"expected corroboration boost, conf={conf}")
-        return _ok("stacker", f"conf={conf:.2f}")
+        results = stacker.results()
+        if len(results) != 2:
+            return _fail("stacker", f"expected 2 raw detections, got {len(results)}")
+        shop = next(row for row in results if row.text == "SHOP")
+        # Florence on w is 0.5. Paddle on m is native/3. Rapid missed, so its slot is 0.
+        expected = 0.5 + 0.91 / 3.0
+        if abs(shop.confidence - expected) > 1e-6:
+            return _fail("stacker", f"expected {expected}, conf={shop.confidence}")
+        wide = next(row for row in results if row.text == "٠١")
+        if abs(wide.confidence - 0.5) > 1e-6:
+            return _fail("stacker", f"florence-only w should be 0.5, conf={wide.confidence}")
+        return _ok("stacker", f"conf={shop.confidence:.4f}")
     except Exception as exc:
         return _fail("stacker", f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}")
 

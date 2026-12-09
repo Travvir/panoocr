@@ -4,6 +4,49 @@ PanoOCR is a Python library for performing Optical Character Recognition (OCR) o
 
 https://github.com/user-attachments/assets/57507c48-ec88-4d4a-bf68-067eefc9d42f
 
+## How the new PanoOCR works
+
+The worker reads one equirectangular panorama and returns each line of text as a box in degrees: `yaw`, `pitch`, `width`, and `height`. It cuts the panorama into horizon bands, runs Florence-2, PaddleOCR, and RapidOCR on those bands, and merges overlapping boxes into one list.
+
+### Bands
+
+Every band is a ring of perspective crops at pitch `0`. There is no pitch step. The vertical field of view equals the horizontal field of view, and neighboring crops overlap by half, so the yaw step is half the field of view.
+
+| Band | Field of view | Crops | Crop size | Vertical span |
+| --- | --- | --- | --- | --- |
+| `w` | 90° | 8 | 2048² | horizon ±45° |
+| `m` | 60° | 12 | 2048² | horizon ±30° |
+| `s` | 45° | 16 | 1536² | horizon ±22.5° |
+| `xs` | 22.5° | 32 | 1024² | horizon ±11.25° |
+
+Florence-2, PaddleOCR, and RapidOCR run on every crop in every band.
+
+A shorter band is a tighter ring around the horizon, with more yaw steps and a smaller crop. It does not look up or down. Text near the ceiling or the floor is outside every band, and `xs` only sees the strip within 11.25° of the horizon.
+
+The default run is `w`, then `m`, then `s`, then `xs`. A task can pass `bands`, for example `["w", "s"]`. The names are only `w`, `m`, `s`, and `xs`. When `bands` is omitted, all four run.
+
+Florence-2 large reads the crop as a scene. It has no recognition score of its own. On `w` it may generate up to 1024 new tokens. On `m`, `s`, and `xs` that cap is 512. Beam search is 1 on every band. PaddleOCR is PP-OCRv4. RapidOCR is PP-OCRv4 through ONNX Runtime. Engines run in that order: Florence on every band, then Paddle, then Rapid. A failed engine is skipped.
+
+### Confidence
+
+A model that did not see the text contributes 0. That zero stays in the divisor, so one model does not receive another model's share.
+
+On `w` Florence's share is 0.5. Paddle and Rapid are divided by 4, so each share is a quarter:
+
+`confidence = 0.5 + paddle_native / 4 + rapid_native / 4`
+
+Florence, Paddle 0.91, and Rapid 0.75 on `w` publish `0.5 + 0.91/4 + 0.75/4 = 0.915`. Florence alone on `w` publishes 0.5. Paddle alone on `w` at 0.91 publishes `0.91/4 = 0.2275`, because Rapid's missed slot is 0.
+
+On `m`, `s`, and `xs` each of the three models is divided by 3. Florence's share there is 1/3. A Paddle-only box on `s` at 0.91 publishes `0.91/3 = 0.303`.
+
+Repeated hits from the same model on the same band are averaged into that one native score. The same model seen on two bands contributes the average of those band shares, not the sum.
+
+### What is kept
+
+A hit is dropped only when the text is empty, or when it is a single non-ASCII character. A single letter, digit, or ASCII mark is kept. Native confidence is not a gate. After the merge, nothing else is removed, so the debug mask and the JSON show the raw rows.
+
+`area` is the box's share of the full 360° × 180° canvas. It is stored in scientific notation, for example `1.234568e-04`, because that fraction is very small.
+
 ## Features
 
 - **Multiple OCR Engines**: Support for MacOCR (Apple Vision), RapidOCR, EasyOCR, PaddleOCR, Florence-2, Google Cloud Vision, Gemini, and more

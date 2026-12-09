@@ -120,8 +120,6 @@ def main() -> int:
                         hit,
                         band=band.name,
                         engine_native_confidence=hit.confidence,
-                        florence_wide_seed=band.florence_wide_seed
-                        and (hit.engine or "").startswith("FLORENCE"),
                     )
             infer_s = time.perf_counter() - et0
             rec.unload()

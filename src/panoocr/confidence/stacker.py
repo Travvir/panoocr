@@ -1,12 +1,19 @@
-"""Merge sphere OCR hits and assign synthetic corroboration confidence."""
+"""Merge overlapping sphere OCR hits into one vote per model."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from ..ocr.models import SphereOCRResult
+
+# Band w gives Florence a fixed 0.5. Paddle and Rapid on w are divided by 4
+# so the three shares are equal. On m, s, and xs every model is divided by 3.
+# A model that missed is 0.
+W_FLORENCE = 0.5
+W_DIVISOR = 4.0
+OTHER_DIVISOR = 3.0
 
 
 def _box_area(width: float, height: float) -> float:
@@ -32,14 +39,43 @@ def _interval_contains(outer_c: float, outer_s: float, inner_c: float, inner_s: 
     )
 
 
+def _family(engine: str) -> str:
+    if engine.startswith("FLORENCE"):
+        return "florence"
+    if engine.startswith("PADDLE"):
+        return "paddle"
+    if engine.startswith("RAPID"):
+        return "rapid"
+    return engine
+
+
 def passes_quality_gate(text: str) -> bool:
-    """Drop empty / single punctuation junk."""
+    """Drop empty text and a single non-ASCII character."""
     raw = (text or "").strip()
     if not raw:
         return False
-    if len(raw) == 1 and not raw.isalnum():
+    if len(raw) == 1 and ord(raw) > 127:
         return False
     return True
+
+
+@dataclass
+class _Vote:
+    """Running mean of one model's contributions on a merged region."""
+
+    total: float = 0.0
+    count: int = 0
+
+    def add(self, value: float) -> None:
+        self.total += value
+        self.count += 1
+
+    def mean(self) -> float:
+        return self.total / self.count
+
+    def absorb(self, other: "_Vote") -> None:
+        self.total += other.total
+        self.count += other.count
 
 
 @dataclass
@@ -55,6 +91,8 @@ class StackedDetection:
     band: Optional[str] = None
     source_engine_scores: dict = field(default_factory=dict)
     engine_texts: dict = field(default_factory=dict)
+    votes: Dict[str, Dict[str, _Vote]] = field(default_factory=dict)
+    _score_counts: dict = field(default_factory=dict)
 
     def to_sphere(self) -> SphereOCRResult:
         result = SphereOCRResult(
@@ -66,7 +104,6 @@ class StackedDetection:
             height=self.height,
             engine=self.engine,
         )
-        # Optional extras consumed by OCRResult.to_dict if present on object
         result.engines = list(self.engines)  # type: ignore[attr-defined]
         result.band = self.band  # type: ignore[attr-defined]
         result.source_engine_scores = dict(self.source_engine_scores)  # type: ignore[attr-defined]
@@ -74,45 +111,22 @@ class StackedDetection:
 
 
 class ConfidenceStacker:
-    """Master list of sphere detections with synthetic confidence."""
+    """One region, one vote per model. Overlapping votes are averaged."""
 
-    BOOSTS = {
-        "FLORENCE_2": 0.15,
-        "PADDLE_OCR": 0.35,
-        "RAPID_OCR_V4": 0.25,
-        "RAPID_OCR_V5": 0.25,
-        "RAPID_OCR": 0.25,
-    }
-
-    def __init__(
-        self,
-        merge_intersection_ratio: float = 0.25,
-        text_similarity: float = 0.5,
-        drop_max_dim_deg: float = 1.0,
-        wide_high_conf_min_deg: float = 4.0,
-    ) -> None:
+    def __init__(self, merge_intersection_ratio: float = 0.25) -> None:
         self.merge_intersection_ratio = merge_intersection_ratio
-        self.text_similarity = text_similarity
-        self.drop_max_dim_deg = drop_max_dim_deg
-        self.wide_high_conf_min_deg = wide_high_conf_min_deg
         self._items: List[StackedDetection] = []
 
     def _intersection_ratio(
         self, a: StackedDetection, b: SphereOCRResult
     ) -> Optional[float]:
-        """Axis-aligned yaw/pitch overlap over the smaller box.
-
-        The stored boxes are already axis-aligned in degrees. Doing this in
-        floats avoids a GeoPandas overlay (CRS transform + shapely) per pair,
-        which dominated task time on full panoramas.
-        """
+        """Axis-aligned yaw/pitch overlap over the smaller box."""
         area_a = abs(a.width) * abs(a.height)
         area_b = abs(b.width) * abs(b.height)
         if area_a <= 0.0 or area_b <= 0.0:
             return None
         denom = min(area_a, area_b)
         best = 0.0
-        # Yaw wraps at ±180; try the hit shifted by a full turn.
         for yaw_shift in (0.0, 360.0, -360.0):
             yaw_b = b.yaw + yaw_shift
             overlap_w = _interval_overlap(a.yaw, a.width, yaw_b, b.width)
@@ -147,18 +161,82 @@ class ConfidenceStacker:
         if cleaned:
             item.engine_texts[engine] = cleaned
 
-    def _absorb(self, item: StackedDetection, hit: SphereOCRResult, engine: str, native: float) -> None:
-        """Fold hit into item. Keep the larger box; text is chosen later."""
-        item.confidence = min(1.0, item.confidence + self._engine_boost(engine))
+    def _note_score(self, item: StackedDetection, engine: str, native: float) -> None:
+        count = item._score_counts.get(engine, 0)
+        if count == 0:
+            item.source_engine_scores[engine] = native
+        else:
+            previous = item.source_engine_scores.get(engine, 0.0)
+            item.source_engine_scores[engine] = (previous * count + native) / (count + 1)
+        item._score_counts[engine] = count + 1
+
+    def _cast(self, item: StackedDetection, engine: str, band: str, native: float) -> None:
+        family = _family(engine)
+        by_band = item.votes.setdefault(family, {})
+        vote = by_band.get(band)
+        if vote is None:
+            vote = _Vote()
+            by_band[band] = vote
+        # Same model on the same band: average the native scores into one vote.
+        vote.add(1.0 if family == "florence" else native)
         if engine not in item.engines:
             item.engines.append(engine)
-        item.source_engine_scores[engine] = native
+        self._note_score(item, engine, native)
+
+    def _family_term(self, family: str, by_band: Dict[str, _Vote]) -> float:
+        """One model, one term. Hits on several bands are averaged, not added."""
+        parts: List[float] = []
+        for band, vote in by_band.items():
+            if vote.count == 0:
+                continue
+            if band == "w":
+                parts.append(W_FLORENCE if family == "florence" else vote.mean() / W_DIVISOR)
+            else:
+                value = 1.0 if family == "florence" else vote.mean()
+                parts.append(value / OTHER_DIVISOR)
+        if not parts:
+            return 0.0
+        return sum(parts) / len(parts)
+
+    def _recompute(self, item: StackedDetection) -> None:
+        item.confidence = (
+            self._family_term("florence", item.votes.get("florence", {}))
+            + self._family_term("paddle", item.votes.get("paddle", {}))
+            + self._family_term("rapid", item.votes.get("rapid", {}))
+        )
+
+    def _absorb_item(self, item: StackedDetection, other: StackedDetection) -> None:
+        for family, by_band in other.votes.items():
+            dest = item.votes.setdefault(family, {})
+            for band, vote in by_band.items():
+                existing = dest.get(band)
+                if existing is None:
+                    dest[band] = _Vote(vote.total, vote.count)
+                else:
+                    existing.absorb(vote)
+        for name in other.engines:
+            if name not in item.engines:
+                item.engines.append(name)
+        for engine, score in other.source_engine_scores.items():
+            count = other._score_counts.get(engine, 1)
+            for _ in range(count):
+                self._note_score(item, engine, score)
+        item.engine_texts.update(other.engine_texts)
+        self._recompute(item)
+
+    def _absorb_hit(
+        self, item: StackedDetection, hit: SphereOCRResult, engine: str, band: str, native: float
+    ) -> None:
+        self._cast(item, engine, band, native)
         self._note_text(item, engine, hit.text)
+        self._recompute(item)
         if _box_area(hit.width, hit.height) > _box_area(item.width, item.height):
             item.yaw = hit.yaw
             item.pitch = hit.pitch
             item.width = hit.width
             item.height = hit.height
+        if item.band is None:
+            item.band = band
 
     def _find_merge_index(self, hit: SphereOCRResult) -> Optional[int]:
         best_idx = None
@@ -172,52 +250,28 @@ class ConfidenceStacker:
                 best_idx = idx
         return best_idx
 
-    def _engine_boost(self, engine: str) -> float:
-        if engine in self.BOOSTS:
-            return self.BOOSTS[engine]
-        if engine.startswith("RAPID"):
-            return self.BOOSTS["RAPID_OCR"]
-        if engine.startswith("PADDLE"):
-            return self.BOOSTS["PADDLE_OCR"]
-        if engine.startswith("FLORENCE"):
-            return self.BOOSTS["FLORENCE_2"]
-        return 0.15
-
-    def _prefer_engine(self, current: str, incoming: str) -> str:
-        if current.startswith("FLORENCE") or incoming.startswith("FLORENCE"):
-            return current if current.startswith("FLORENCE") else incoming
-        return incoming or current
-
     def _new_item(
         self,
         hit: SphereOCRResult,
         band: str,
         engine: str,
         native: float,
-        florence_wide_seed: bool,
-        max_dim: float,
-    ) -> Optional[StackedDetection]:
-        if florence_wide_seed and max_dim >= self.wide_high_conf_min_deg:
-            # w starts at 0.7. A hit from m, s, or xs inside the box bumps it.
-            synth = 0.7
-        else:
-            synth = 0.3
-            if max_dim < self.drop_max_dim_deg:
-                return None
+    ) -> StackedDetection:
         text = (hit.text or "").strip()
-        return StackedDetection(
+        item = StackedDetection(
             text=text,
-            confidence=synth,
+            confidence=0.0,
             yaw=hit.yaw,
             pitch=hit.pitch,
             width=hit.width,
             height=hit.height,
             engine=engine,
-            engines=[engine],
             band=band,
-            source_engine_scores={engine: native},
             engine_texts={engine: text},
         )
+        self._cast(item, engine, band, native)
+        self._recompute(item)
+        return item
 
     def add(
         self,
@@ -225,19 +279,14 @@ class ConfidenceStacker:
         *,
         band: str,
         engine_native_confidence: Optional[float] = None,
-        florence_wide_seed: bool = False,
     ) -> None:
-        """Add or merge one sphere detection."""
+        """Add one sphere detection, averaging confidence when boxes overlap."""
         if not passes_quality_gate(hit.text):
             return
         if not all(
             math.isfinite(v)
             for v in (hit.yaw, hit.pitch, hit.width, hit.height, hit.confidence)
         ):
-            return
-
-        max_dim = max(abs(hit.width), abs(hit.height))
-        if max_dim < self.drop_max_dim_deg and florence_wide_seed:
             return
 
         engine = hit.engine or "UNKNOWN"
@@ -247,33 +296,21 @@ class ConfidenceStacker:
             else float(hit.confidence)
         )
 
-        # Gate non-Florence engines on real confidence when available
-        if not engine.startswith("FLORENCE") and native < 0.5:
-            return
-
         containers = [
             idx for idx, item in enumerate(self._items) if self._contains(item, hit)
         ]
         if containers:
             idx = max(containers, key=lambda i: _box_area(self._items[i].width, self._items[i].height))
-            self._absorb(self._items[idx], hit, engine, native)
+            self._absorb_hit(self._items[idx], hit, engine, band, native)
             return
 
         contained = [
             idx for idx, item in enumerate(self._items) if self._hit_contains(hit, item)
         ]
         if contained:
-            fresh = self._new_item(hit, band, engine, native, florence_wide_seed, max_dim)
-            if fresh is None:
-                return
+            fresh = self._new_item(hit, band, engine, native)
             for idx in contained:
-                inner = self._items[idx]
-                fresh.confidence = min(1.0, fresh.confidence + self._engine_boost(inner.engine))
-                for name in inner.engines:
-                    if name not in fresh.engines:
-                        fresh.engines.append(name)
-                fresh.source_engine_scores.update(inner.source_engine_scores)
-                fresh.engine_texts.update(inner.engine_texts)
+                self._absorb_item(fresh, self._items[idx])
             for idx in sorted(contained, reverse=True):
                 del self._items[idx]
             self._items.append(fresh)
@@ -281,14 +318,10 @@ class ConfidenceStacker:
 
         merge_idx = self._find_merge_index(hit)
         if merge_idx is None:
-            fresh = self._new_item(hit, band, engine, native, florence_wide_seed, max_dim)
-            if fresh is not None:
-                self._items.append(fresh)
+            self._items.append(self._new_item(hit, band, engine, native))
             return
 
-        self._absorb(self._items[merge_idx], hit, engine, native)
-        if self._items[merge_idx].band is None:
-            self._items[merge_idx].band = band
+        self._absorb_hit(self._items[merge_idx], hit, engine, band, native)
 
     def _choose_text(self, item: StackedDetection) -> tuple:
         """Prefer a detector line over Florence's longer generated sentence."""
@@ -305,29 +338,10 @@ class ConfidenceStacker:
                 return text, name
         return item.text, item.engine
 
-    def _keep(self, item: StackedDetection, text: str) -> bool:
-        """Drop lone scraps: one character, a short token, or a weak single engine."""
-        stripped = text.strip()
-        if len(stripped) <= 1:
-            return False
-        detectors = [name for name in item.engines if not name.startswith("FLORENCE")]
-        if len(item.engines) >= 2 and detectors:
-            return True
-        score = max(item.source_engine_scores.values(), default=0.0)
-        if len(stripped) <= 3:
-            return False
-        if len(detectors) == 0 and len(stripped) > 80:
-            return False
-        if score < 0.85 and len(stripped) < 12:
-            return False
-        return True
-
     def results(self) -> List[SphereOCRResult]:
         out: List[SphereOCRResult] = []
         for item in self._items:
             text, engine = self._choose_text(item)
-            if not self._keep(item, text):
-                continue
             item.text = text
             item.engine = engine
             out.append(item.to_sphere())

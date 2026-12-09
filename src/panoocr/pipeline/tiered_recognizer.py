@@ -333,9 +333,8 @@ class TieredRecognizer:
                     hits = self._run_engine_on_crops(engine_key, crops, perspectives)
                     del crops
                     hits_n += len(hits)
-                    wide = band.florence_wide_seed and engine_key == "FLORENCE_2"
                     for hit in hits:
-                        pending.append((hit, band.name, wide))
+                        pending.append((hit, band.name))
             except Exception as exc:
                 _log_resources(
                     "tiered_engine_failed",
@@ -360,12 +359,11 @@ class TieredRecognizer:
 
         stacker = ConfidenceStacker()
         stack_t0 = time.perf_counter()
-        for hit, band_name, wide in pending:
+        for hit, band_name in pending:
             stacker.add(
                 hit,
                 band=band_name,
                 engine_native_confidence=hit.confidence,
-                florence_wide_seed=wide,
             )
         del pending
         _log_resources(
